@@ -1,0 +1,35 @@
+; Configuration schema for `https_fetch_module` (startup-only).
+; A supporting schema resolved against itself and the common schema only.
+;
+; Recommended `logos-core-nim.permission-profile.v2` placement (`placement: "sandbox"`):
+;   - Linux (Landlock ABI >= 4) & macOS:
+;       net-outbound: { protocols: ["tcp"], scope: "any", tcp_ports: [443] }
+;       resources: { max_open_files: 256, max_file_size_bytes: 1073741824 }
+;   - Windows:
+;       net-outbound: { scope: "any" }
+;       resources: { max_memory_bytes: 268435456 }
+
+https_fetch.config.configuration = {
+  ; Maximum size in bytes for a single fetched object (default 1 GiB = 1073741824).
+  ? max_object_bytes: uint64,
+  ; Maximum total bytes across all spooled objects in state_dir (default 2 GiB = 2147483648).
+  ? max_spool_bytes: uint64,
+  ; Maximum number of cached spool entries (default 64, range 1..1024).
+  ? max_spool_entries: uint32,
+  ; Maximum concurrent remote fetches (default 8, range 1..64).
+  ? max_concurrent_fetches: uint32,
+  ; Spool entry idle TTL in seconds before eligible for expiry cleanup (default 1800, 0 disables TTL).
+  ? spool_ttl_seconds: uint32,
+  ; Maximum HTTP redirects followed per fetch (default 5, range 0..10).
+  ? max_redirects: uint32,
+  ; Connect/read timeout per request in milliseconds (default 30000, range 100..300000).
+  ? request_timeout_ms: uint32,
+  ; Optional PEM CA bundle file path for TLS server verification.
+  ? ca_bundle_path: tstr .size (1..4096),
+  ; Optional explicit spool directory override (defaults to `<state_dir>/spool`).
+  ? spool_dir: tstr .size (1..4096),
+  ; TEST-ONLY flag: when true, permits `http://127.0.0.1[:port]/...` and `http://[::1][:port]/...`
+  ; (and `https://127.0.0.1[:port]/...`) loopback URLs for hermetic tests.
+  ; MUST remain false in production (default false).
+  ? allow_insecure_loopback_for_tests: bool,
+}

@@ -1,0 +1,113 @@
+{
+  "nodes": {
+    "logos-lips": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794946157,
+        "narHash": "sha256-wX+sqcR8YtAmZj24Wg8Gq+7TB310IGU4E/W9apHc0C4=",
+        "ref": "draft/logos-core-module-specs",
+        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "revCount": 500,
+        "type": "git",
+        "url": "https://github.com/logos-co/logos-lips"
+      },
+      "original": {
+        "ref": "draft/logos-core-module-specs",
+        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "type": "git",
+        "url": "https://github.com/logos-co/logos-lips"
+      }
+    },
+    "logos-sdk-common": {
+      "inputs": {
+        "logos-lips": "logos-lips",
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-nph": "nixpkgs-nph"
+      },
+      "locked": {
+        "lastModified": 1796429571,
+        "narHash": "sha256-nv2/TonxwpSFl+4bMnHQbkpgDwLsYs1zNzG3EGGxc1c=",
+        "owner": "logos-co",
+        "repo": "logos-sdk-common",
+        "rev": "e701e580de3b497ed4d1d22a11bc7292c000124c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "ref": "v0.1.11",
+        "repo": "logos-sdk-common",
+        "type": "github"
+      }
+    },
+    "logos-sdk-cpp": {
+      "inputs": {
+        "logos-sdk-common": [
+          "logos-sdk-common"
+        ],
+        "nixpkgs": [
+          "logos-sdk-cpp",
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796514358,
+        "narHash": "sha256-Cjkte0MqP35ULt9Ot7R5nN0KstLAp4VDMR8p/qS6cc8=",
+        "owner": "logos-co",
+        "repo": "logos-sdk-cpp",
+        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "ref": "v0.1.4",
+        "repo": "logos-sdk-cpp",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1783375776,
+        "narHash": "sha256-pg6hLjDeAWaUOzh2JM2Cw0BwYpGtOyNr6A4FBwP9Ymo=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "cd648d6ea62bc0ffba91e61fcfe5e33c1e2004b1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "cd648d6ea62bc0ffba91e61fcfe5e33c1e2004b1",
+        "type": "github"
+      }
+    },
+    "nixpkgs-nph": {
+      "locked": {
+        "lastModified": 1794042290,
+        "narHash": "sha256-ziZn2PvCJE5JEEpqTdxXwJpPB+L3YqoCpTAMCzyaP3U=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f4a03c008967841f2a0b3cb7c436fc6fc31671f6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f4a03c008967841f2a0b3cb7c436fc6fc31671f6",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "logos-sdk-common": "logos-sdk-common",
+        "logos-sdk-cpp": "logos-sdk-cpp",
+        "nixpkgs": [
+          "logos-sdk-common",
+          "nixpkgs"
+        ]
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

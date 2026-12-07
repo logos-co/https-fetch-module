@@ -1,0 +1,8 @@
+build/
+result
+result-*
+generated/
+*.o
+*.so
+*.dylib
+.DS_Store

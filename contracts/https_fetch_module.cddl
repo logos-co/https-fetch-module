@@ -1,0 +1,41 @@
+; -- metadata --
+_module = "https_fetch_module"
+_implements = [
+  h'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429',
+]
+
+; Sandboxed HTTPS/TLS provider of `lcn.storage_fetch` (BC-C8, STORAGE-FETCH §3).
+;
+; Locator encoding: UTF-8 `https://` URL bytes (1..4096 bytes).
+; Enforces strict `https://`-only scheme rules (except when the test-only
+; `allow_insecure_loopback_for_tests` flag is enabled for loopback tests),
+; SSRF IPv4/IPv6 blocklisting on both initial DNS resolution and every HTTP
+; redirect target, and bounded content-immutable spooling under `state_dir`.
+
+https_fetch.readiness = "starting" / "ready" / "offline"
+
+https_fetch.status_request = {}
+
+https_fetch.status_response = {
+  readiness: https_fetch.readiness,
+  spooled_objects: uint64,
+  spool_bytes: uint64,
+  max_object_bytes: uint64,
+  max_spool_bytes: uint64,
+  allow_insecure_loopback_for_tests: bool,
+}
+
+https_fetch.evict_object_request = {
+  object: bstr .size (1..4096),
+}
+
+https_fetch.evict_object_response = {
+  evicted: bool,
+}
+
+https_fetch.clear_spool_request = {}
+
+https_fetch.clear_spool_response = {
+  evicted_objects: uint64,
+  freed_bytes: uint64,
+}
