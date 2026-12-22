@@ -102,8 +102,13 @@ private:
     static void send_all(int fd, const void* data, std::size_t len) {
         const auto* p = static_cast<const std::uint8_t*>(data);
         std::size_t off = 0;
+#ifdef MSG_NOSIGNAL
+        constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+        constexpr int kSendFlags = 0;
+#endif
         while (off < len) {
-            const ssize_t n = ::send(fd, p + off, len - off, 0);
+            const ssize_t n = ::send(fd, p + off, len - off, kSendFlags);
             if (n <= 0) break;
             off += static_cast<std::size_t>(n);
         }
@@ -115,6 +120,12 @@ private:
             socklen_t clen = sizeof(cli);
             const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
             if (cfd < 0) continue;
+#ifdef SO_NOSIGPIPE
+            {
+                int no_sigpipe = 1;
+                (void)::setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+            }
+#endif
 
             std::string req;
             char buf[2048];
@@ -449,7 +460,7 @@ struct StubRc {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     }
     static logos_result_t stub_conn(const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
-                                    const std::uint8_t[32], logos_runtime_control_binding_t*) {
+                                    const std::uint8_t[32], logos_runtime_control_binding_t*, std::uint64_t*) {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     }
     static void stub_rel(logos_runtime_control_binding_t*) {}
@@ -468,8 +479,10 @@ struct StubRc {
         static const char kRt[] = "test-rt";
         static const char kMod[] = "test-pm";
         out->kind = LOGOS_CALLER_MODULE;
-        out->runtime_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1u};
-        out->module_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kMod), sizeof(kMod) - 1u};
+        out->value.module.runtime_instance_id =
+            logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1u};
+        out->value.module.module_instance_id =
+            logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kMod), sizeof(kMod) - 1u};
         return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
     }
     static bool stub_is_cancelled(const logos_invocation_context_t*) { return false; }
@@ -519,6 +532,9 @@ void test_c_abi_module_contract(const std::string& lib_path, const std::filesyst
     logos_runtime_control_vtable_t rc_vt{};
     rc_vt.abi_version = logos::sdk::kRuntimeControlVtableAbiVersion;
     rc_vt.struct_size = sizeof(rc_vt);
+    std::memcpy(rc_vt.schema_root,
+                ::logos::sdk::gen::desc_https_fetch_module::expected_rc_schema_root.data(),
+                sizeof(rc_vt.schema_root));
     rc_vt.call = &StubRc::stub_call;
     rc_vt.release_response = &StubRc::stub_release_resp;
     rc_vt.subscribe = &StubRc::stub_sub;
