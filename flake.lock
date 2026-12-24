@@ -3,17 +3,17 @@
     "logos-lips": {
       "flake": false,
       "locked": {
-        "lastModified": 1794946157,
-        "narHash": "sha256-wX+sqcR8YtAmZj24Wg8Gq+7TB310IGU4E/W9apHc0C4=",
+        "lastModified": 1797686894,
+        "narHash": "sha256-FgcKJ7KyshRwNEhomG/k0SRznlWL+cX3AJoLmzAk7Yg=",
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
-        "revCount": 500,
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
+        "revCount": 501,
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       },
       "original": {
         "ref": "draft/logos-core-module-specs",
-        "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
+        "rev": "513c8faaeac02b35eb091ba41b5ee12f9cb6262e",
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
       }
@@ -25,17 +25,17 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1796429571,
-        "narHash": "sha256-nv2/TonxwpSFl+4bMnHQbkpgDwLsYs1zNzG3EGGxc1c=",
+        "lastModified": 1798112253,
+        "narHash": "sha256-2dySXSVLb4a8UiCYJlXa7WPHZWp2vN+5MGI7roF7W0o=",
         "owner": "logos-co",
         "repo": "logos-sdk-common",
-        "rev": "e701e580de3b497ed4d1d22a11bc7292c000124c",
+        "rev": "cef76dbea36646ac9cb585e67a00b587f967b336",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
-        "ref": "v0.1.11",
         "repo": "logos-sdk-common",
+        "rev": "cef76dbea36646ac9cb585e67a00b587f967b336",
         "type": "github"
       }
     },
@@ -51,17 +51,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796514358,
-        "narHash": "sha256-Cjkte0MqP35ULt9Ot7R5nN0KstLAp4VDMR8p/qS6cc8=",
+        "lastModified": 1798114343,
+        "narHash": "sha256-JQWBQXjmIi42QkT+tTd9QV69SXuK4wtCkMpa+Q+t3eM=",
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
+        "rev": "226ea98ef0c185d613a346f07e22329008a4c0f3",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
-        "ref": "v0.1.4",
         "repo": "logos-sdk-cpp",
+        "rev": "226ea98ef0c185d613a346f07e22329008a4c0f3",
         "type": "github"
       }
     },

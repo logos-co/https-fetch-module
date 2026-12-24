@@ -1,7 +1,7 @@
 # `https_fetch_module`
 
 **Author:** Logos Core Team  
-**SDK:** `logos-sdk-cpp v0.1.4` (100% Qt-free C++20, static PIC OpenSSL)  
+**SDK:** `logos-sdk-cpp` (100% Qt-free C++20, static PIC OpenSSL)  
 **Implemented Interface:** `lcn.storage_fetch` (`h'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429'`)
 
 Sandboxed HTTPS/TLS implementation of `lcn.storage_fetch` replacing legacy `logos-package-downloader-module` (`AD-3`, `§2.5`, `BC-C8`, `STORAGE-FETCH §3`).
