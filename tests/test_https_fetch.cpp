@@ -90,6 +90,21 @@ private:
     HANDLE token_ = nullptr;
     alignas(TOKEN_PRIVILEGES) unsigned char before_[4096] = {};
 };
+// The folder of another account, "Local Service". Only an administrator can make one.
+bool give_away(const std::filesystem::path& dir) {
+    HANDLE token = nullptr;
+    TOKEN_PRIVILEGES restore{1, {{{}, SE_PRIVILEGE_ENABLED}}};
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &token)) return false;
+    const bool can = ::LookupPrivilegeValueW(nullptr, L"SeRestorePrivilege", &restore.Privileges[0].Luid) &&
+                     ::AdjustTokenPrivileges(token, FALSE, &restore, 0, nullptr, nullptr) && ::GetLastError() == ERROR_SUCCESS;
+    ::CloseHandle(token);
+    PSID other = nullptr;
+    if (!can || !::ConvertStringSidToSidW(L"S-1-5-19", &other)) return false;
+    std::wstring name = dir.wstring();
+    const DWORD error = ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, other, nullptr, nullptr, nullptr);
+    ::LocalFree(other);
+    return error == ERROR_SUCCESS;
+}
 std::wstring rights_of(const std::filesystem::path& path) {
     PSECURITY_DESCRIPTOR read = nullptr;
     LPWSTR text = nullptr;
@@ -413,6 +428,25 @@ void test_loopback_spool_and_streaming(const std::filesystem::path& tmp_dir) {
         }
         CHECK(why.find("cannot be made private") != std::string::npos);
         CHECK(std::filesystem::remove(held));
+
+        // One that another account made and left open for everybody. Its owner could open it again, so it is not taken, and
+        // it stays as it is.
+        const std::filesystem::path others = tmp_dir / "spool-of-another";
+        std::filesystem::create_directories(others);
+        CHECK(set_rights(others, L"D:P(A;OICI;FA;;;WD)"));
+        if (give_away(others)) {
+            https_fetch::SpoolConfig of_others = cfg;
+            of_others.spool_dir = others.string();
+            https_fetch::SpoolManager not_taken(of_others);
+            why.clear();
+            CHECK(!not_taken.init(why));
+            CHECK(why.find("another account made it") != std::string::npos);
+            CHECK(rights_of(others).find(L";;;WD)") != std::wstring::npos);
+            std::cout << "ok: a folder that another account made\n";
+        } else {
+            std::cout << "NOT TESTED: a folder that another account made (only an administrator can make one)\n";
+        }
+        std::filesystem::remove(others);
     }
     CHECK(set_rights(spool_dir, L"D:P(A;OICI;FA;;;WD)"));  // for everyone, before the module has it
 #endif

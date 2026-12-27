@@ -131,6 +131,17 @@ void remove(const std::string& path) noexcept {
 
 namespace {
 
+// Whose the folder is: this user's or the computer's own. Another account that made it could give itself rights again at any time.
+bool is_ours(const std::wstring& name, PSID user) noexcept {
+    PSECURITY_DESCRIPTOR read = nullptr;
+    PSID owner = nullptr;
+    if (::GetNamedSecurityInfoW(name.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+                                &read) != ERROR_SUCCESS) return false;
+    const std::unique_ptr<void, LocalFreed> descriptor(read);
+    return owner != nullptr && (::EqualSid(owner, user) || ::IsWellKnownSid(owner, WinLocalSystemSid) ||
+                                ::IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+}
+
 // Whether the folder's list names this user and the system, and nobody else. A file system without lists, such as FAT, answers
 // the call that sets one as if it had.
 bool only_for(const std::wstring& name, PSID user) noexcept {
@@ -173,7 +184,7 @@ bool make_private(const std::string& dir) noexcept {
         PACL list = nullptr;
         if (!::GetSecurityDescriptorDacl(made, &present, &list, &by_default) || !present) return false;
         std::wstring name = wide(dir);
-        if (name.empty()) return false;
+        if (name.empty() || !is_ours(name, me)) return false;
         return ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                        nullptr, nullptr, list, nullptr) == ERROR_SUCCESS && only_for(name, me);
     } catch (...) {

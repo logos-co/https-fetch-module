@@ -53,6 +53,9 @@ function PlantedFiles {
 Run 'test_https_fetch.exe' @(Join-Path $PSScriptRoot 'liblogos_https_fetch_module.dll')
 $said.TrimEnd()
 Row ($code -eq 0 -and $said.Contains('HTTPS_FETCH_TESTS_OK') -and -not $said.Contains('Skipping')) "test_https_fetch (exit code $code)"
+$admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($admin) { Row ($said.Contains('ok: a folder that another account made')) 'a folder that another account made' }
+elseif ($said -match 'NOT TESTED.*') { "      $($matches[0])" }
 Run 'test_tls.exe' @()
 $said.TrimEnd()
 Row ($code -eq 0 -and $said.Contains('TLS_TESTS_OK')) "test_tls (exit code $code)"
