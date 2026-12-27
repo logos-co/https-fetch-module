@@ -1,7 +1,6 @@
 #pragma once
 
-#include <netinet/in.h>
-#include <sys/socket.h>
+#include "https_fetch/net.hpp"
 
 #include <cstdint>
 #include <optional>

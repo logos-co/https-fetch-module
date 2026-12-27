@@ -2,16 +2,13 @@
 
 #include "https_fetch/url_ssrf.hpp"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "files.hpp"
+#include "openssl_use.hpp"
 
 #include <openssl/evp.h>
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 
@@ -21,32 +18,14 @@ namespace {
 
 constexpr std::uint64_t kMaxInMemoryFallbackBytes = 16ull * 1024ull * 1024ull;  // 16 MiB
 
-bool write_all_fd(int fd, std::span<const std::uint8_t> data) noexcept {
-    std::size_t off = 0;
-    while (off < data.size()) {
-        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
-        if (n > 0) {
-            off += static_cast<std::size_t>(n);
-            continue;
-        }
-        if (n < 0 && errno == EINTR) continue;
-        return false;
-    }
-    return true;
+// `name` in the system's own characters begins or ends with these.
+template <class Name>
+bool begins(const Name& name, std::string_view with) {
+    return name.size() >= with.size() && std::equal(with.begin(), with.end(), name.begin());
 }
-
-bool pread_exact(int fd, std::uint8_t* dst, std::size_t len, std::uint64_t offset) noexcept {
-    std::size_t done = 0;
-    while (done < len) {
-        const ssize_t n = ::pread(fd, dst + done, len - done, static_cast<off_t>(offset + done));
-        if (n > 0) {
-            done += static_cast<std::size_t>(n);
-            continue;
-        }
-        if (n < 0 && errno == EINTR) continue;
-        return false;
-    }
-    return true;
+template <class Name>
+bool ends(const Name& name, std::string_view with) {
+    return name.size() > with.size() && std::equal(with.rbegin(), with.rend(), name.rbegin());
 }
 
 std::string clip_detail(std::string s) {
@@ -72,6 +51,7 @@ SpoolManager::~SpoolManager() {
 }
 
 std::string SpoolManager::sha256_hex(std::string_view data) {
+    const OpenSslUse openssl;
     std::array<unsigned char, 32> digest{};
     unsigned int dlen = 0;
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
@@ -99,21 +79,20 @@ bool SpoolManager::init(std::string& error_out) {
     if (!cfg_.spool_dir.has_value()) return true;
 
     std::error_code ec;
-    const std::filesystem::path dir(*cfg_.spool_dir);
+    const std::filesystem::path dir = file::path_of(*cfg_.spool_dir);
     std::filesystem::create_directories(dir, ec);
     if (ec) {
         error_out = "failed to create spool directory: " + ec.message();
         return false;
     }
-    ::chmod(cfg_.spool_dir->c_str(), 0700);
+    file::make_private(*cfg_.spool_dir);
 
     // Clean up any leftover `.tmp-*` or `.spool` files from a prior crashed instance so every
     // object spooled by this realization is freshly fetched and bounded cleanly.
     for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) break;
-        const std::string name = item.path().filename().string();
-        if (name.rfind(".tmp-", 0) == 0 ||
-            (name.size() > 6 && name.compare(name.size() - 6, 6, ".spool") == 0)) {
+        const std::filesystem::path name = item.path().filename();
+        if (begins(name.native(), ".tmp-") || ends(name.native(), ".spool")) {
             std::error_code rm_ec;
             std::filesystem::remove(item.path(), rm_ec);
         }
@@ -139,7 +118,7 @@ void SpoolManager::shutdown() noexcept {
 
 void SpoolManager::unlink_paths(const std::vector<std::string>& paths) noexcept {
     for (const auto& p : paths) {
-        if (!p.empty()) ::unlink(p.c_str());
+        if (!p.empty()) file::remove(p);
     }
 }
 
@@ -152,7 +131,7 @@ void SpoolManager::release_pin(const std::shared_ptr<Entry>& entry) noexcept {
             unlink_now = entry->file_path;
         }
     }
-    if (!unlink_now.empty()) ::unlink(unlink_now.c_str());
+    if (!unlink_now.empty()) file::remove(unlink_now);
 }
 
 void SpoolManager::sweep_expired_locked(std::chrono::steady_clock::time_point now,
@@ -304,7 +283,7 @@ bool SpoolManager::ensure_spooled(const std::string& locator_str,
         // We own the fetch for `key_hex`. Stream directly into immutable temp spool file (or memory fallback).
         std::string tmp_path;
         std::string final_path;
-        int tmp_fd = -1;
+        file::File tmp;
         std::vector<std::uint8_t> mem_buf;
 
         const bool disk_backed = cfg_.spool_dir.has_value();
@@ -314,9 +293,9 @@ bool SpoolManager::ensure_spooled(const std::string& locator_str,
 
         if (disk_backed) {
             tmp_path = *cfg_.spool_dir + "/.tmp-" + key_hex + "-" + std::to_string(seq);
-            final_path = *cfg_.spool_dir + "/" + key_hex + ".spool";
-            tmp_fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-            if (tmp_fd < 0) {
+            // A name of its own for each fetch: the file of an evicted object may still be read, and goes after that.
+            final_path = *cfg_.spool_dir + "/" + key_hex + "-" + std::to_string(seq) + ".spool";
+            if (!tmp.create(tmp_path)) {
                 fetch_err = SpoolErrorCode::Unavailable;
                 fetch_detail = "failed to create spool temp file";
             }
@@ -332,7 +311,7 @@ bool SpoolManager::ensure_spooled(const std::string& locator_str,
                 eff_http,
                 [&](std::span<const std::uint8_t> chunk) -> bool {
                     if (disk_backed) {
-                        return write_all_fd(tmp_fd, chunk);
+                        return tmp.write_all(chunk);
                     }
                     mem_buf.insert(mem_buf.end(), chunk.begin(), chunk.end());
                     return true;
@@ -349,18 +328,13 @@ bool SpoolManager::ensure_spooled(const std::string& locator_str,
         }
 
         if (disk_backed) {
-            if (tmp_fd >= 0) {
-                if (fetch_err == SpoolErrorCode::None && ::fchmod(tmp_fd, 0400) != 0) {
-                    // Best-effort read-only hardening; continue even if filesystem ignores chmod
-                }
-                ::close(tmp_fd);
-                tmp_fd = -1;
-            }
+            if (fetch_err == SpoolErrorCode::None) tmp.seal();
+            tmp.close();
             if (fetch_err != SpoolErrorCode::None) {
-                if (!tmp_path.empty()) ::unlink(tmp_path.c_str());
+                if (!tmp_path.empty()) file::remove(tmp_path);
             } else {
-                if (::rename(tmp_path.c_str(), final_path.c_str()) != 0) {
-                    ::unlink(tmp_path.c_str());
+                if (!file::rename(tmp_path, final_path)) {
+                    file::remove(tmp_path);
                     fetch_err = SpoolErrorCode::Unavailable;
                     fetch_detail = "failed to commit immutable spool file";
                 }
@@ -508,16 +482,14 @@ ReadOutcome SpoolManager::read_object(std::span<const std::uint8_t> locator,
     out.data.resize(to_read);
 
     if (!ent.file_path.empty()) {
-        const int fd = ::open(ent.file_path.c_str(), O_RDONLY | O_NOFOLLOW);
-        if (fd < 0) {
+        file::File spooled;
+        if (!spooled.open(ent.file_path)) {
             out.data.clear();
             out.error = SpoolErrorCode::Unavailable;
             out.detail = "failed to open spooled object";
             return out;
         }
-        const bool ok = pread_exact(fd, out.data.data(), to_read, offset);
-        ::close(fd);
-        if (!ok) {
+        if (!spooled.read_at(out.data.data(), to_read, offset)) {
             out.data.clear();
             out.error = SpoolErrorCode::Unavailable;
             out.detail = "failed to read spooled object";
@@ -553,7 +525,7 @@ bool SpoolManager::evict_object(std::span<const std::uint8_t> locator) {
             evicted = true;
         }
     }
-    if (!unlink_now.empty()) ::unlink(unlink_now.c_str());
+    if (!unlink_now.empty()) file::remove(unlink_now);
     return evicted;
 }
 

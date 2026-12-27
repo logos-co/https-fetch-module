@@ -1,7 +1,5 @@
 #include "https_fetch/url_ssrf.hpp"
 
-#include <arpa/inet.h>
-
 #include <algorithm>
 #include <array>
 #include <cctype>

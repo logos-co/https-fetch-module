@@ -1,0 +1,37 @@
+#pragma once
+
+#include "https_fetch/http_client.hpp"
+
+#include <openssl/ssl.h>
+
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace https_fetch {
+
+struct SystemTrust;  // tls_windows.hpp
+
+// Which certificates a server may show: those below a CA of the configured file, or else of the system. One object for one
+// connection, which has to live longer than its SSL_CTX.
+class ServerTrust {
+public:
+    ServerTrust();
+    ~ServerTrust();
+    ServerTrust(const ServerTrust&) = delete;
+    ServerTrust& operator=(const ServerTrust&) = delete;
+
+    // False when the CAs cannot be had; `error` says why.
+    bool configure(SSL_CTX* ctx, const HttpClientConfig& cfg, const std::string& host,
+                   std::chrono::steady_clock::time_point deadline, std::string& error);
+
+    // What the system said against the server's certificate, or empty.
+    std::string refusal() const;
+
+private:
+    std::unique_ptr<SystemTrust> system_;
+};
+
+std::string last_openssl_error();
+
+}  // namespace https_fetch

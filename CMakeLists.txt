@@ -16,6 +16,9 @@ add_library(logos_https_fetch_module SHARED
     "${LOGOS_GENERATED_DIR}/https_fetch_module_module.cpp"
     src/url_ssrf.cpp
     src/http_client.cpp
+    src/tls_trust.cpp
+    src/tls_windows.cpp
+    src/files.cpp
     src/spool.cpp
     src/https_fetch_module.cpp
 )
@@ -36,9 +39,16 @@ else()
     target_link_libraries(logos_https_fetch_module PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
+if(WIN32)
+    target_link_libraries(logos_https_fetch_module PRIVATE crypt32 ws2_32 advapi32)
+endif()
+
 set_source_files_properties(
     src/url_ssrf.cpp
     src/http_client.cpp
+    src/tls_trust.cpp
+    src/tls_windows.cpp
+    src/files.cpp
     src/spool.cpp
     src/https_fetch_module.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror"

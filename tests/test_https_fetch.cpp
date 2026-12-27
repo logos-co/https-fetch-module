@@ -10,18 +10,21 @@
 #include <logos/sdk/cbor.hpp>
 #include <logos/sdk/abi.hpp>
 
-#include <arpa/inet.h>
 #include <dlfcn.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#ifdef _WIN32
+#include <process.h>
+#define SHUT_RDWR SD_BOTH
+#define SHUT_WR SD_SEND
+#endif
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -32,6 +35,8 @@
 #include <vector>
 
 namespace {
+
+namespace net = https_fetch::net;
 
 int g_passed = 0;
 
@@ -65,10 +70,13 @@ public:
     ~LoopbackHttpServer() { stop(); }
 
     bool start() {
+        if (!net::start()) return false;
         listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (listen_fd_ < 0) return false;
+        if (listen_fd_ == net::kNoSocket) return false;
+#ifndef _WIN32  // there it would let another program take the port
         int one = 1;
         ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
         sockaddr_in sin{};
         sin.sin_family = AF_INET;
         sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -85,12 +93,12 @@ public:
 
     void stop() {
         if (!running_.exchange(false)) return;
-        if (listen_fd_ >= 0) {
+        if (listen_fd_ != net::kNoSocket) {
             ::shutdown(listen_fd_, SHUT_RDWR);
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+            net::close(listen_fd_);
         }
         if (thread_.joinable()) thread_.join();
+        listen_fd_ = net::kNoSocket;
     }
 
     std::uint16_t port() const noexcept { return port_; }
@@ -99,16 +107,11 @@ public:
     }
 
 private:
-    static void send_all(int fd, const void* data, std::size_t len) {
+    static void send_all(net::Socket fd, const void* data, std::size_t len) {
         const auto* p = static_cast<const std::uint8_t*>(data);
         std::size_t off = 0;
-#ifdef MSG_NOSIGNAL
-        constexpr int kSendFlags = MSG_NOSIGNAL;
-#else
-        constexpr int kSendFlags = 0;
-#endif
         while (off < len) {
-            const ssize_t n = ::send(fd, p + off, len - off, kSendFlags);
+            const std::ptrdiff_t n = net::send(fd, p + off, len - off);
             if (n <= 0) break;
             off += static_cast<std::size_t>(n);
         }
@@ -118,8 +121,8 @@ private:
         while (running_.load()) {
             sockaddr_in cli{};
             socklen_t clen = sizeof(cli);
-            const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
-            if (cfd < 0) continue;
+            const net::Socket cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
+            if (cfd == net::kNoSocket) continue;
 #ifdef SO_NOSIGPIPE
             {
                 int no_sigpipe = 1;
@@ -130,7 +133,7 @@ private:
             std::string req;
             char buf[2048];
             while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384u) {
-                const ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+                const std::ptrdiff_t n = net::recv(cfd, buf, sizeof(buf));
                 if (n <= 0) break;
                 req.append(buf, static_cast<std::size_t>(n));
             }
@@ -177,12 +180,12 @@ private:
             }
 
             ::shutdown(cfd, SHUT_WR);
-            ::close(cfd);
+            net::close(cfd);
         }
     }
 
     Handler handler_;
-    int listen_fd_ = -1;
+    net::Socket listen_fd_ = net::kNoSocket;
     std::uint16_t port_ = 0;
     std::atomic<bool> running_{false};
     std::thread thread_;
@@ -326,18 +329,27 @@ void test_loopback_spool_and_streaming(const std::filesystem::path& tmp_dir) {
     });
     CHECK(server.start());
 
-    const std::filesystem::path spool_dir = tmp_dir / "spool-unit";
+    // A name outside ASCII: on Windows the paths have to go through the wide calls, whatever the code page.
+    const std::filesystem::path spool_dir = tmp_dir / u8"spool-unit-Jos\u00e9-\u0414";
     https_fetch::SpoolConfig cfg;
-    cfg.spool_dir = spool_dir.string();
+    const std::u8string spool_name = spool_dir.u8string();
+    cfg.spool_dir = std::string(spool_name.begin(), spool_name.end());
     cfg.max_object_bytes = 3ull * 1024ull * 1024ull;  // 3 MiB cap for testing size limits
     cfg.max_spool_bytes = 6ull * 1024ull * 1024ull;
     cfg.max_spool_entries = 8u;
     cfg.http.allow_insecure_loopback_for_tests = true;
     cfg.http.request_timeout_ms = 10000u;
 
+    // What a start that ended badly left there goes at the next one; anything else stays.
+    std::filesystem::create_directories(spool_dir);
+    for (const char* name : {".tmp-1", "x.spool", "other"}) std::ofstream(spool_dir / name) << "old";
+
     https_fetch::SpoolManager mgr(cfg);
     std::string err;
     CHECK(mgr.init(err));
+    CHECK(!std::filesystem::exists(spool_dir / ".tmp-1"));
+    CHECK(!std::filesystem::exists(spool_dir / "x.spool"));
+    CHECK(std::filesystem::remove(spool_dir / "other"));
 
     // 1. STORAGE-FETCH §3 check ordering: invalid-length MUST precede invalid-locator!
     {
@@ -422,6 +434,25 @@ void test_loopback_spool_and_streaming(const std::filesystem::path& tmp_dir) {
         CHECK(mutable_hits.load() == 1);  // Server was NOT re-queried!
         for (std::uint8_t b : c1.data) CHECK(b == 'A');
         for (std::uint8_t b : c2.data) CHECK(b == 'A');
+
+        // A second fetch of the same address has a file of its own: the first one's may still be read when it is evicted,
+        // and is removed after that.
+        const auto files = [&] {
+            std::vector<std::string> names;
+            for (const auto& entry : std::filesystem::directory_iterator(spool_dir)) {
+                names.push_back(entry.path().filename().string());
+            }
+            return names;
+        };
+        const auto before = files();
+        CHECK(mgr.evict_object(loc));
+        CHECK(files().size() + 1u == before.size());
+        CHECK(mgr.stat_object(loc).size == 32768u);
+        const auto after = files();
+        CHECK(after.size() == before.size());
+        std::size_t new_names = 0;
+        for (const auto& name : after) new_names += std::count(before.begin(), before.end(), name) == 0 ? 1u : 0u;
+        CHECK(new_names == 1u);
 
         // Explicit eviction cleans up the spool file
         CHECK(mgr.evict_object(loc));

@@ -1,21 +1,13 @@
 #include "https_fetch/http_client.hpp"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
+#include "openssl_use.hpp"
+#include "tls_trust.hpp"
 
-#include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -40,15 +32,14 @@ std::int64_t remaining_ms(Clock::time_point deadline) noexcept {
     return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
 }
 
-struct ScopedFd {
-    int fd = -1;
-    ~ScopedFd() {
-        if (fd >= 0) ::close(fd);
+struct ScopedSocket {
+    net::Socket s = net::kNoSocket;
+    ~ScopedSocket() {
+        if (s != net::kNoSocket) net::close(s);
     }
-    ScopedFd() = default;
-    explicit ScopedFd(int f) : fd(f) {}
-    ScopedFd(const ScopedFd&) = delete;
-    ScopedFd& operator=(const ScopedFd&) = delete;
+    ScopedSocket() = default;
+    ScopedSocket(const ScopedSocket&) = delete;
+    ScopedSocket& operator=(const ScopedSocket&) = delete;
 };
 
 struct ScopedAddrInfo {
@@ -75,13 +66,7 @@ struct ScopedSsl {
     }
 };
 
-bool set_nonblocking(int fd) noexcept {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0) return false;
-    return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-}
-
-bool wait_socket(int fd, short events, Clock::time_point deadline,
+bool wait_socket(net::Socket fd, short events, Clock::time_point deadline,
                  const std::function<bool()>& is_cancelled, bool& timed_out) {
     timed_out = false;
     for (;;) {
@@ -95,33 +80,30 @@ bool wait_socket(int fd, short events, Clock::time_point deadline,
         pollfd pfd{};
         pfd.fd = fd;
         pfd.events = events;
-        const int rc = ::poll(&pfd, 1, slice);
+        const int rc = net::poll(pfd, slice);
         if (rc > 0) return true;
-        if (rc < 0 && errno != EINTR) return false;
+        if (rc < 0 && !net::interrupted()) return false;
     }
 }
 
-bool connect_with_timeout(int fd, const sockaddr* sa, socklen_t salen, Clock::time_point deadline,
+bool connect_with_timeout(net::Socket fd, const sockaddr* sa, socklen_t salen, Clock::time_point deadline,
                           const std::function<bool()>& is_cancelled, bool& timed_out) {
     timed_out = false;
-    if (!set_nonblocking(fd)) return false;
+    if (!net::set_nonblocking(fd)) return false;
 #ifdef SO_NOSIGPIPE
     int one = 1;
     (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     int rc = ::connect(fd, sa, salen);
     if (rc == 0) return true;
-    if (errno != EINPROGRESS) return false;
+    if (!net::still_connecting()) return false;
     if (!wait_socket(fd, POLLOUT, deadline, is_cancelled, timed_out)) return false;
-    int so_err = 0;
-    socklen_t len = sizeof(so_err);
-    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &len) != 0) return false;
-    return so_err == 0;
+    return net::socket_error(fd) == 0;
 }
 
 class Transport {
 public:
-    Transport(int fd, SSL* ssl, Clock::time_point deadline, const std::function<bool()>& is_cancelled)
+    Transport(net::Socket fd, SSL* ssl, Clock::time_point deadline, const std::function<bool()>& is_cancelled)
         : fd_(fd), ssl_(ssl), deadline_(deadline), is_cancelled_(is_cancelled) {}
 
     bool write_all(const std::uint8_t* data, std::size_t len, bool& timed_out) {
@@ -146,17 +128,13 @@ public:
                 }
                 return false;
             } else {
-                int send_flags = 0;
-#ifdef MSG_NOSIGNAL
-                send_flags |= MSG_NOSIGNAL;
-#endif
-                const ssize_t n = ::send(fd_, data + off, len - off, send_flags);
+                const std::ptrdiff_t n = net::send(fd_, data + off, len - off);
                 if (n > 0) {
                     off += static_cast<std::size_t>(n);
                     continue;
                 }
-                if (n < 0 && (errno == EINTR)) continue;
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (n < 0 && net::interrupted()) continue;
+                if (n < 0 && net::would_block()) {
                     if (!wait_socket(fd_, POLLOUT, deadline_, is_cancelled_, timed_out)) return false;
                     continue;
                 }
@@ -167,7 +145,7 @@ public:
     }
 
     // Returns >0 bytes read, 0 on clean EOF, -1 on error (check timed_out).
-    ssize_t read_some(std::uint8_t* buf, std::size_t cap, bool& timed_out) {
+    std::ptrdiff_t read_some(std::uint8_t* buf, std::size_t cap, bool& timed_out) {
         timed_out = false;
         for (;;) {
             if (is_cancelled_ && is_cancelled_()) return -1;
@@ -187,10 +165,10 @@ public:
                 if (err == SSL_ERROR_SYSCALL && n == 0) return 0;
                 return -1;
             } else {
-                const ssize_t n = ::recv(fd_, buf, cap, 0);
+                const std::ptrdiff_t n = net::recv(fd_, buf, cap);
                 if (n >= 0) return n;
-                if (errno == EINTR) continue;
-                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (net::interrupted()) continue;
+                if (net::would_block()) {
                     if (!wait_socket(fd_, POLLIN, deadline_, is_cancelled_, timed_out)) return -1;
                     continue;
                 }
@@ -200,7 +178,7 @@ public:
     }
 
 private:
-    int fd_;
+    net::Socket fd_;
     SSL* ssl_;
     Clock::time_point deadline_;
     const std::function<bool()>& is_cancelled_;
@@ -310,14 +288,6 @@ bool is_redirect_status(int code) noexcept {
     return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
 }
 
-std::string last_openssl_error() {
-    unsigned long e = ERR_get_error();
-    if (e == 0) return "TLS error";
-    char buf[256] = {};
-    ERR_error_string_n(e, buf, sizeof(buf));
-    return std::string(buf);
-}
-
 bool read_chunked_body(Transport& tr, std::vector<std::uint8_t>& buf, std::uint64_t max_bytes,
                        const std::function<bool(std::span<const std::uint8_t>)>& write_chunk,
                        std::uint64_t& written_out, FetchResult& err_out) {
@@ -325,7 +295,7 @@ bool read_chunked_body(Transport& tr, std::vector<std::uint8_t>& buf, std::uint6
     auto ensure_bytes = [&](std::size_t need) -> bool {
         while (buf.size() < need) {
             bool timed_out = false;
-            const ssize_t n = tr.read_some(io.data(), io.size(), timed_out);
+            const std::ptrdiff_t n = tr.read_some(io.data(), io.size(), timed_out);
             if (n <= 0) {
                 err_out.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
                 err_out.detail = timed_out ? "timed out reading chunked response" : "unexpected EOF in chunked response";
@@ -351,7 +321,7 @@ bool read_chunked_body(Transport& tr, std::vector<std::uint8_t>& buf, std::uint6
                 return false;
             }
             bool timed_out = false;
-            const ssize_t n = tr.read_some(io.data(), io.size(), timed_out);
+            const std::ptrdiff_t n = tr.read_some(io.data(), io.size(), timed_out);
             if (n <= 0) {
                 err_out.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
                 err_out.detail = timed_out ? "timed out reading chunk header" : "unexpected EOF reading chunk header";
@@ -383,7 +353,7 @@ bool read_chunked_body(Transport& tr, std::vector<std::uint8_t>& buf, std::uint6
         while (rem > 0u) {
             if (buf.empty()) {
                 bool timed_out = false;
-                const ssize_t n = tr.read_some(io.data(), io.size(), timed_out);
+                const std::ptrdiff_t n = tr.read_some(io.data(), io.size(), timed_out);
                 if (n <= 0) {
                     err_out.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
                     err_out.detail = timed_out ? "timed out reading chunk payload" : "unexpected EOF reading chunk payload";
@@ -420,6 +390,12 @@ FetchResult fetch_url_streaming(
     const std::function<bool(std::span<const std::uint8_t>)>& write_chunk,
     const std::function<bool()>& is_cancelled) {
     FetchResult res;
+    const OpenSslUse openssl;
+    if (!net::start()) {
+        res.error_kind = FetchErrorKind::NetworkError;
+        res.detail = "the system's sockets are not available";
+        return res;
+    }
 
     UrlValidationResult current =
         parse_and_validate_url(raw_url, cfg.allow_insecure_loopback_for_tests);
@@ -446,7 +422,7 @@ FetchResult fetch_url_streaming(
         const int gai_rc = ::getaddrinfo(url.host.c_str(), port_str.c_str(), &hints, &resolved.list);
         if (gai_rc != 0 || resolved.list == nullptr) {
             res.error_kind = FetchErrorKind::NetworkError;
-            res.detail = std::string("DNS resolution failed: ") + ::gai_strerror(gai_rc);
+            res.detail = std::string("DNS resolution failed: ") + net::resolve_error(gai_rc);
             return res;
         }
 
@@ -474,25 +450,27 @@ FetchResult fetch_url_streaming(
         }
 
         // Connect to the first reachable validated address.
-        ScopedFd sock;
+        ScopedSocket sock;
         bool timed_out = false;
         for (const addrinfo* ai = resolved.list; ai != nullptr; ai = ai->ai_next) {
-            int fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-            if (fd < 0) continue;
-            if (connect_with_timeout(fd, ai->ai_addr, ai->ai_addrlen, deadline, is_cancelled, timed_out)) {
-                sock.fd = fd;
+            const net::Socket fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (fd == net::kNoSocket) continue;
+            if (connect_with_timeout(fd, ai->ai_addr, static_cast<socklen_t>(ai->ai_addrlen), deadline, is_cancelled,
+                                     timed_out)) {
+                sock.s = fd;
                 break;
             }
-            ::close(fd);
+            net::close(fd);
             if (timed_out) break;
         }
-        if (sock.fd < 0) {
+        if (sock.s == net::kNoSocket) {
             res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
             res.detail = timed_out ? "connect timed out" : "failed to connect to remote host";
             return res;
         }
 
         // TLS handshake if https://
+        ServerTrust trust;
         ScopedSslCtx ssl_ctx;
         ScopedSsl ssl;
         if (url.is_https) {
@@ -504,18 +482,9 @@ FetchResult fetch_url_streaming(
             }
             SSL_CTX_set_min_proto_version(ssl_ctx.ctx, TLS1_2_VERSION);
             SSL_CTX_set_verify(ssl_ctx.ctx, SSL_VERIFY_PEER, nullptr);
-            if (cfg.ca_bundle_path.has_value() && !cfg.ca_bundle_path->empty()) {
-                if (SSL_CTX_load_verify_locations(ssl_ctx.ctx, cfg.ca_bundle_path->c_str(), nullptr) != 1) {
-                    res.error_kind = FetchErrorKind::TlsError;
-                    res.detail = "failed to load configured CA bundle: " + last_openssl_error();
-                    return res;
-                }
-            } else {
-                if (SSL_CTX_set_default_verify_paths(ssl_ctx.ctx) != 1) {
-                    res.error_kind = FetchErrorKind::TlsError;
-                    res.detail = "failed to load default TLS CA paths: " + last_openssl_error();
-                    return res;
-                }
+            if (!trust.configure(ssl_ctx.ctx, cfg, url.host, deadline, res.detail)) {
+                res.error_kind = FetchErrorKind::TlsError;
+                return res;
             }
 
             ssl.ssl = SSL_new(ssl_ctx.ctx);
@@ -540,7 +509,7 @@ FetchResult fetch_url_streaming(
                     return res;
                 }
             }
-            SSL_set_fd(ssl.ssl, sock.fd);
+            SSL_set_fd(ssl.ssl, static_cast<int>(sock.s));  // OpenSSL takes a socket of Windows so
 
             for (;;) {
                 if (is_cancelled && is_cancelled()) {
@@ -552,7 +521,7 @@ FetchResult fetch_url_streaming(
                 if (rc == 1) break;
                 const int err = SSL_get_error(ssl.ssl, rc);
                 if (err == SSL_ERROR_WANT_READ) {
-                    if (!wait_socket(sock.fd, POLLIN, deadline, is_cancelled, timed_out)) {
+                    if (!wait_socket(sock.s, POLLIN, deadline, is_cancelled, timed_out)) {
                         res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::TlsError;
                         res.detail = timed_out ? "TLS handshake timed out" : "TLS handshake aborted";
                         return res;
@@ -560,7 +529,7 @@ FetchResult fetch_url_streaming(
                     continue;
                 }
                 if (err == SSL_ERROR_WANT_WRITE) {
-                    if (!wait_socket(sock.fd, POLLOUT, deadline, is_cancelled, timed_out)) {
+                    if (!wait_socket(sock.s, POLLOUT, deadline, is_cancelled, timed_out)) {
                         res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::TlsError;
                         res.detail = timed_out ? "TLS handshake timed out" : "TLS handshake aborted";
                         return res;
@@ -568,12 +537,19 @@ FetchResult fetch_url_streaming(
                     continue;
                 }
                 res.error_kind = FetchErrorKind::TlsError;
-                res.detail = "TLS handshake/certificate verification failed: " + last_openssl_error();
+                res.detail = "TLS handshake/certificate verification failed: ";
+                if (!trust.refusal().empty()) {
+                    res.detail += trust.refusal();
+                } else if (const long why = SSL_get_verify_result(ssl.ssl); why != X509_V_OK) {
+                    res.detail += X509_verify_cert_error_string(why);
+                } else {
+                    res.detail += last_openssl_error();
+                }
                 return res;
             }
         }
 
-        Transport tr(sock.fd, ssl.ssl, deadline, is_cancelled);
+        Transport tr(sock.s, ssl.ssl, deadline, is_cancelled);
 
         std::string req;
         req.reserve(256u + url.path_and_query.size() + url.host_header.size());
@@ -596,7 +572,7 @@ FetchResult fetch_url_streaming(
         std::size_t header_end = std::string::npos;
 
         while (header_end == std::string::npos) {
-            const ssize_t n = tr.read_some(io.data(), io.size(), timed_out);
+            const std::ptrdiff_t n = tr.read_some(io.data(), io.size(), timed_out);
             if (n <= 0) {
                 res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
                 res.detail = timed_out ? "timed out reading HTTP headers" : "connection closed before headers complete";
@@ -678,7 +654,7 @@ FetchResult fetch_url_streaming(
             while (written < expected) {
                 const std::size_t want =
                     static_cast<std::size_t>(std::min<std::uint64_t>(expected - written, io.size()));
-                const ssize_t n = tr.read_some(io.data(), want, timed_out);
+                const std::ptrdiff_t n = tr.read_some(io.data(), want, timed_out);
                 if (n <= 0) {
                     res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;
                     res.detail = timed_out ? "timed out reading response body" : "truncated HTTP response body";
@@ -707,7 +683,7 @@ FetchResult fetch_url_streaming(
                 written += body_rem.size();
             }
             for (;;) {
-                const ssize_t n = tr.read_some(io.data(), io.size(), timed_out);
+                const std::ptrdiff_t n = tr.read_some(io.data(), io.size(), timed_out);
                 if (n == 0) break;
                 if (n < 0) {
                     res.error_kind = timed_out ? FetchErrorKind::Timeout : FetchErrorKind::NetworkError;

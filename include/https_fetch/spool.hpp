@@ -58,7 +58,7 @@ struct SpoolStats {
 // Bounded, content-immutable per-locator spool backing `lcn.storage_fetch`.
 //
 // Once a locator is fetched, its bytes are written atomically into an immutable file
-// `<spool_dir>/<sha256(locator)>.spool` (`0600`) and served via `pread` so concurrent
+// `<spool_dir>/<sha256(locator)>-<number of the fetch>.spool` and served from it, so concurrent
 // remote server mutations can never produce torn reads (STORAGE-FETCH §3, BC-C8).
 class SpoolManager {
 public:

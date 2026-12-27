@@ -1,0 +1,32 @@
+name: Windows build
+
+# A workflow of its own: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners, and no cache
+# has it. It builds the module and its tests, and `logos-module-check` reads the
+# DLL. Running the tests takes a Windows machine (tests/windows/run-tests.ps1).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request ends the older build.
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build the module and its tests for Windows
+        run: nix build --no-update-lock-file --print-build-logs .#https-fetch-module-windows .#https-fetch-module-tests-windows
