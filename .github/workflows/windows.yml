@@ -1,8 +1,8 @@
 name: Windows build
 
 # A workflow of its own: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners, and no cache
-# has it. It builds the module and its tests, and `logos-module-check` reads the
-# DLL. Running the tests takes a Windows machine (tests/windows/run-tests.ps1).
+# has it. The first job builds the module and its tests, and `logos-module-check` reads the DLL. The second one runs the tests
+# on Windows, where there is no compiler and no Nix: all that they need is in the directory (tests/windows/run-tests.ps1).
 on:
   push:
     branches: [main]
@@ -29,4 +29,25 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - name: Build the module and its tests for Windows
-        run: nix build --no-update-lock-file --print-build-logs .#https-fetch-module-windows .#https-fetch-module-tests-windows
+        run: |
+          nix build --no-update-lock-file --print-build-logs .#https-fetch-module-windows
+          nix build --no-update-lock-file --print-build-logs --out-link tests-windows .#https-fetch-module-tests-windows
+          mkdir suite && cp -rL tests-windows/. suite/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-tests
+          path: suite
+          if-no-files-found: error
+
+  windows-run:
+    needs: windows-build
+    timeout-minutes: 30
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-tests
+          path: suite
+      - name: Run the tests
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File suite\run-tests.ps1
