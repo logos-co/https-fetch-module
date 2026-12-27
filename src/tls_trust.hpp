@@ -3,6 +3,7 @@
 #include "https_fetch/http_client.hpp"
 
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include <chrono>
 #include <memory>
@@ -11,6 +12,10 @@
 namespace https_fetch {
 
 struct SystemTrust;  // tls_windows.hpp
+
+// How a certificate names its host: in an entry for names or addresses, never in the CN alone, and with a wildcard only for
+// a whole part of the name.
+inline constexpr unsigned kHostFlags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
 
 // Which certificates a server may show: those below a CA of the configured file, or else of the system. One object for one
 // connection, which has to live longer than its SSL_CTX.

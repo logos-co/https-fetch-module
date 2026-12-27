@@ -9,6 +9,7 @@
 #include "https_fetch/http_client.hpp"
 
 #include "../src/openssl_use.hpp"
+#include "../src/tls_trust.hpp"
 #ifdef _WIN32
 #include "../src/tls_windows.hpp"
 #endif
@@ -150,10 +151,14 @@ std::string pem_file(const std::filesystem::path& path, const Cert& cert) {
 
 constexpr char kBody[] = "from a server with TLS";
 
+// What a server does with a connection when it does not answer: it ends it, in order or with a reset.
+enum class Ends { No, InOrder, WithReset };
+
 // Answers every connection on 127.0.0.1 with kBody, if the handshake comes that far.
 class TlsServer {
 public:
-    explicit TlsServer(const Cert& leaf, const std::vector<Cert>& others = {}, int highest = 0) {
+    explicit TlsServer(const Cert& leaf, const std::vector<Cert>& others = {}, int highest = 0, Ends ends = Ends::No)
+        : ends_(ends) {
         ctx_ = SSL_CTX_new(TLS_server_method());
         SSL_CTX_set_security_level(ctx_, 0);  // to show the weak certificates too
         if (highest != 0) {
@@ -209,6 +214,16 @@ private:
             int on = 1;
             (void)::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
+            if (ends_ != Ends::No) {
+                char hello[8192];
+                (void)net::recv(s, hello, sizeof hello);
+                const linger at_once{1, 0};
+                if (ends_ == Ends::WithReset) {
+                    (void)::setsockopt(s, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&at_once), sizeof at_once);
+                }
+                net::close(s);
+                continue;
+            }
             SSL* ssl = SSL_new(ctx_);
             SSL_set_fd(ssl, static_cast<int>(s));
             if (SSL_accept(ssl) == 1) {
@@ -225,6 +240,7 @@ private:
         }
     }
 
+    const Ends ends_;
     SSL_CTX* ctx_ = nullptr;
     net::Socket listener_ = net::kNoSocket;
     std::uint16_t port_ = 0;
@@ -276,7 +292,7 @@ std::vector<Row> rows_below(const Cert& root, const Cert& unknown) {
     add("the address in the CN, and an entry of another one", here, false, leaf({.cn = here, .names = "IP:127.0.0.2"}));
     add("the address as a DNS entry", here, false, leaf({.names = "DNS:127.0.0.1"}));
     add("the name in a DNS entry", "localhost", true, leaf({.names = "DNS:localhost"}));
-    add("the name in the CN only", "localhost", true, leaf({.cn = "localhost"}));
+    add("the name in the CN only", "localhost", false, leaf({.cn = "localhost"}));
     add("another name", "localhost", false, leaf({.names = "DNS:other.invalid"}));
     add("another name, and the right one in the CN", "localhost", false, leaf({.cn = "localhost", .names = "DNS:other.invalid"}));
     add("a wildcard for a part of the name", "localhost", false, leaf({.names = "DNS:local*"}));
@@ -321,6 +337,14 @@ void with_a_file(const std::vector<Row>& rows, const std::string& ca_file, const
     row(fetch(old.url("127.0.0.1"), ca_file).refused(), "refused: a server with TLS 1.1 only");
     const TlsServer server(good);
     row(fetch(server.url("127.0.0.1"), ca_file + ".none").refused(), "refused: the configured file is not there");
+
+    std::cout << "== a connection that ends during the handshake is not told as a refusal\n";
+    for (const auto& [ends, what] : {std::pair{Ends::InOrder, "closed by the server"}, std::pair{Ends::WithReset, "reset by the server"}}) {
+        const TlsServer leaves(good, {}, 0, ends);
+        const Got got = fetch(leaves.url("127.0.0.1"), ca_file);
+        row(!got.result.ok && got.result.error_kind == https_fetch::FetchErrorKind::NetworkError &&
+                got.result.detail.starts_with("the connection ended during the TLS handshake"), what, got.result.detail);
+    }
 }
 
 // The system's own CAs do not know the test's.
@@ -373,7 +397,7 @@ Verdict judge(HCERTCHAINENGINE engine, const Row& r, bool windows_name, bool ope
     X509_VERIFY_PARAM* param = X509_STORE_CTX_get0_param(ctx);
     X509_VERIFY_PARAM_set_auth_level(param, 2);
     X509_STORE_CTX_set_default(ctx, "ssl_server");
-    X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    X509_VERIFY_PARAM_set_hostflags(param, https_fetch::kHostFlags);
     if (openssl_name) {
         if (r.host[0] >= '0' && r.host[0] <= '9') X509_VERIFY_PARAM_set1_ip_asc(param, r.host.c_str());
         else X509_VERIFY_PARAM_set1_host(param, r.host.c_str(), r.host.size());
@@ -430,7 +454,7 @@ void with_windows(const std::vector<Row>& rows, const Cert& root, const std::vec
     }
     // Windows takes these; it is OpenSSL that refuses them.
     for (const char* what : {"the address in the CN only", "the address in the CN, and an entry of another one",
-                             "the address as a DNS entry", "an elliptic key with a written-out curve"}) {
+                             "the address as a DNS entry", "the name in the CN only", "an elliptic key with a written-out curve"}) {
         const Verdict v = judge(engine, named(what), true, true);
         row(!v.good && !v.by_windows, std::string("only OpenSSL refuses: ") + what, v.said);
     }

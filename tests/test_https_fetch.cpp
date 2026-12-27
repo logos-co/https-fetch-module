@@ -12,7 +12,9 @@
 
 #include <dlfcn.h>
 #ifdef _WIN32
+#include <aclapi.h>
 #include <process.h>
+#include <sddl.h>
 #define SHUT_RDWR SD_BOTH
 #define SHUT_WR SD_SEND
 #endif
@@ -52,6 +54,36 @@ int g_passed = 0;
 std::vector<std::uint8_t> to_bytes(std::string_view s) {
     return std::vector<std::uint8_t>(s.begin(), s.end());
 }
+
+#ifdef _WIN32
+// The access list of a folder, in Windows' own notation: set, and read.
+bool set_rights(const std::filesystem::path& dir, const wchar_t* rights) {
+    PSECURITY_DESCRIPTOR made = nullptr;
+    BOOL present = FALSE, by_default = FALSE;
+    PACL list = nullptr;
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &made, nullptr)) return false;
+    std::wstring name = dir.wstring();
+    const bool done = ::GetSecurityDescriptorDacl(made, &present, &list, &by_default) && present &&
+                      ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT,
+                                              DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr,
+                                              nullptr, list, nullptr) == ERROR_SUCCESS;
+    ::LocalFree(made);
+    return done;
+}
+std::wstring rights_of(const std::filesystem::path& path) {
+    PSECURITY_DESCRIPTOR read = nullptr;
+    LPWSTR text = nullptr;
+    if (::GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr,
+                                &read) != ERROR_SUCCESS) return {};
+    std::wstring out;
+    if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(read, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr)) {
+        out = text;
+        ::LocalFree(text);
+    }
+    ::LocalFree(read);
+    return out;
+}
+#endif
 
 // Minimal single-process HTTP/1.1 loopback test server supporting static bodies, mutable
 // responses (to verify immutable spool isolation), chunked encoding, and redirects.
@@ -344,9 +376,36 @@ void test_loopback_spool_and_streaming(const std::filesystem::path& tmp_dir) {
     std::filesystem::create_directories(spool_dir);
     for (const char* name : {".tmp-1", "x.spool", "other"}) std::ofstream(spool_dir / name) << "old";
 
+#ifdef _WIN32
+    {
+        // A folder whose list this user may not change: the module does not start with it, and says why. OW is the owner,
+        // who could always change the list without this entry.
+        const std::filesystem::path held = tmp_dir / "spool-held";
+        std::filesystem::create_directories(held);
+        CHECK(set_rights(held, L"D:P(A;OICI;FR;;;WD)(A;OICI;FR;;;OW)"));
+        https_fetch::SpoolConfig of_held = cfg;
+        of_held.spool_dir = held.string();
+        https_fetch::SpoolManager refused(of_held);
+        std::string why;
+        CHECK(!refused.init(why));
+        CHECK(why.find("cannot be made private") != std::string::npos);
+        CHECK(std::filesystem::remove(held));
+    }
+    CHECK(set_rights(spool_dir, L"D:P(A;OICI;FA;;;WD)"));  // for everyone, before the module has it
+#endif
+
     https_fetch::SpoolManager mgr(cfg);
     std::string err;
     CHECK(mgr.init(err));
+#ifdef _WIN32
+    std::ofstream(spool_dir / "later") << "new";
+    for (const std::filesystem::path& mine : {spool_dir, spool_dir / "later"}) {
+        const std::wstring rights = rights_of(mine);
+        CHECK(!rights.empty() && rights.find(L";;;WD)") == std::wstring::npos);
+        CHECK(std::count(rights.begin(), rights.end(), L'(') == 2 && rights.find(L";;;SY)") != std::wstring::npos);
+    }
+    CHECK(std::filesystem::remove(spool_dir / "later"));
+#endif
     CHECK(!std::filesystem::exists(spool_dir / ".tmp-1"));
     CHECK(!std::filesystem::exists(spool_dir / "x.spool"));
     CHECK(std::filesystem::remove(spool_dir / "other"));

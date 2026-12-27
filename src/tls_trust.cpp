@@ -23,8 +23,12 @@ struct SystemTrust {};
 ServerTrust::ServerTrust() = default;
 ServerTrust::~ServerTrust() = default;
 
-bool ServerTrust::configure(SSL_CTX* ctx, const HttpClientConfig& cfg, [[maybe_unused]] const std::string& host,
+bool ServerTrust::configure(SSL_CTX* ctx, const HttpClientConfig& cfg, const std::string& host,
                             [[maybe_unused]] std::chrono::steady_clock::time_point deadline, std::string& error) {
+    if (host.empty()) {  // Windows would not look at the name then
+        error = "no host to verify the certificate for";
+        return false;
+    }
     if (cfg.ca_bundle_path.has_value() && !cfg.ca_bundle_path->empty()) {
         if (SSL_CTX_load_verify_locations(ctx, cfg.ca_bundle_path->c_str(), nullptr) == 1) return true;
         error = "failed to load configured CA bundle: " + last_openssl_error();

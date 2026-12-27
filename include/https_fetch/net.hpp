@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <system_error>
 #endif
 
 #include <cstddef>
@@ -52,6 +53,7 @@ inline bool set_nonblocking(Socket s) noexcept {
     return ::ioctlsocket(s, FIONBIO, &on) == 0;
 }
 // Of the last call that failed.
+inline int last_error() noexcept { return ::WSAGetLastError(); }
 inline bool interrupted() noexcept { return false; }
 inline bool would_block() noexcept { return ::WSAGetLastError() == WSAEWOULDBLOCK; }
 inline bool still_connecting() noexcept { return would_block(); }
@@ -75,6 +77,7 @@ inline int socket_error(Socket s) noexcept {
 }
 // The text of the system's own function is not safe with several threads.
 inline std::string resolve_error(int code) { return "Windows error " + std::to_string(code); }
+inline std::string error_text(int code) { return "Windows error " + std::to_string(code); }
 
 #else
 
@@ -88,6 +91,7 @@ inline bool set_nonblocking(Socket s) noexcept {
     if (flags < 0) return false;
     return ::fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
 }
+inline int last_error() noexcept { return errno; }
 inline bool interrupted() noexcept { return errno == EINTR; }
 inline bool would_block() noexcept { return errno == EAGAIN || errno == EWOULDBLOCK; }
 inline bool still_connecting() noexcept { return errno == EINPROGRESS; }
@@ -108,6 +112,7 @@ inline int socket_error(Socket s) noexcept {
     return err;
 }
 inline std::string resolve_error(int code) { return ::gai_strerror(code); }
+inline std::string error_text(int code) { return std::error_code(code, std::generic_category()).message(); }
 
 #endif
 

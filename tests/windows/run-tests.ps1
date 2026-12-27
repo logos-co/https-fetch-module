@@ -66,11 +66,20 @@ if ($Downloads) {
         Run 'test_tls.exe' @('--fetch', $url)
         Row ($code -eq 0) $said.Trim()
     }
-    # The BadSSL project keeps these servers for tests like this one.
-    foreach ($name in 'expired', 'wrong.host', 'self-signed', 'untrusted-root', 'sha1-intermediate', 'tls-v1-1') {
-        $port = if ($name -eq 'tls-v1-1') { ':1011' } else { '' }
-        Run 'test_tls.exe' @('--fetch', "https://$name.badssl.com$port/")
-        Row ($code -ne 0) $said.Trim()
+    # The BadSSL project keeps these servers for tests like this one. Each has to be refused for its own fault. They often do
+    # not answer, or end a connection; that is tried again, and shows nothing.
+    $faults = [ordered]@{
+        'expired.badssl.com' = '0x800B0101'; 'wrong.host.badssl.com' = '0x800B010F'; 'self-signed.badssl.com' = '0x800B0109'
+        'untrusted-root.badssl.com' = '0x800B0109'; 'sha1-intermediate.badssl.com' = '0x80096004'
+        'tls-v1-1.badssl.com:1011' = 'unsupported protocol'
+    }
+    foreach ($name in $faults.Keys) {
+        foreach ($try in 1..8) {
+            Run 'test_tls.exe' @('--fetch', "https://$name/")
+            if ($code -eq 0 -or $said -notmatch 'the connection ended|failed to connect|timed out') { break }
+            "      $($said.Trim())"
+        }
+        Row ($code -ne 0 -and $said.Contains($faults[$name])) $said.Trim()
     }
 }
 if ($failed -eq 0) { 'PASSED'; exit 0 }

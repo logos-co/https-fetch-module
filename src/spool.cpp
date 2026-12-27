@@ -85,7 +85,10 @@ bool SpoolManager::init(std::string& error_out) {
         error_out = "failed to create spool directory: " + ec.message();
         return false;
     }
-    file::make_private(*cfg_.spool_dir);
+    if (!file::make_private(*cfg_.spool_dir)) {
+        error_out = "the spool directory cannot be made private: another account made it, or its disk has no access rights";
+        return false;
+    }
 
     // Clean up any leftover `.tmp-*` or `.spool` files from a prior crashed instance so every
     // object spooled by this realization is freshly fetched and bounded cleanly.

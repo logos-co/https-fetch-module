@@ -43,8 +43,9 @@ private:
 
 bool rename(const std::string& from, const std::string& to) noexcept;
 void remove(const std::string& path) noexcept;
-// This user alone has the folder from now on (0700). Not an error where the file system has no such rights.
-void make_private(const std::string& dir) noexcept;
+// This user alone has the folder from now on. False when that is not so on Windows, where a file has only the rights that
+// its folder gives it. Elsewhere the folder gets 0700 where the file system has rights, and each file has its own besides.
+bool make_private(const std::string& dir) noexcept;
 std::filesystem::path path_of(const std::string& utf8);
 
 }  // namespace https_fetch::file

@@ -129,30 +129,55 @@ void remove(const std::string& path) noexcept {
     }
 }
 
-void make_private(const std::string& dir) noexcept {
+namespace {
+
+// Whether the folder's list names this user and the system, and nobody else. A file system without lists, such as FAT, answers
+// the call that sets one as if it had.
+bool only_for(const std::wstring& name, PSID user) noexcept {
+    PSECURITY_DESCRIPTOR read = nullptr;
+    PACL list = nullptr;
+    if (::GetNamedSecurityInfoW(name.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &list, nullptr,
+                                &read) != ERROR_SUCCESS) return false;
+    const std::unique_ptr<void, LocalFreed> descriptor(read);
+    if (list == nullptr || list->AceCount == 0) return false;
+    for (DWORD i = 0; i < list->AceCount; ++i) {
+        void* entry = nullptr;
+        if (!::GetAce(list, i, &entry)) return false;
+        if (static_cast<ACE_HEADER*>(entry)->AceType != ACCESS_ALLOWED_ACE_TYPE) return false;
+        PSID who = &static_cast<ACCESS_ALLOWED_ACE*>(entry)->SidStart;
+        if (!::EqualSid(who, user) && !::IsWellKnownSid(who, WinLocalSystemSid)) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool make_private(const std::string& dir) noexcept {
     HANDLE token = nullptr;
-    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
     alignas(TOKEN_USER) unsigned char user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD len = 0;
     const BOOL known = ::GetTokenInformation(token, TokenUser, user, sizeof user, &len);
     ::CloseHandle(token);
+    PSID me = known ? reinterpret_cast<TOKEN_USER*>(user)->User.Sid : nullptr;
     LPWSTR sid_text = nullptr;
-    if (!known || !::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user)->User.Sid, &sid_text)) return;
+    if (!known || !::ConvertSidToStringSidW(me, &sid_text)) return false;
     const std::unique_ptr<void, LocalFreed> sid(sid_text);
     try {
         // This user and the system, for the folder and what comes into it; nothing from the folder above.
         const std::wstring rights = L"D:P(A;OICI;FA;;;" + std::wstring(sid_text) + L")(A;OICI;FA;;;SY)";
         PSECURITY_DESCRIPTOR made = nullptr;
-        if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.c_str(), SDDL_REVISION_1, &made, nullptr)) return;
+        if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.c_str(), SDDL_REVISION_1, &made, nullptr)) return false;
         const std::unique_ptr<void, LocalFreed> descriptor(made);
         BOOL present = FALSE, by_default = FALSE;
         PACL list = nullptr;
-        if (!::GetSecurityDescriptorDacl(made, &present, &list, &by_default) || !present) return;
+        if (!::GetSecurityDescriptorDacl(made, &present, &list, &by_default) || !present) return false;
         std::wstring name = wide(dir);
-        if (name.empty()) return;
-        ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                nullptr, nullptr, list, nullptr);
+        if (name.empty()) return false;
+        return ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                       nullptr, nullptr, list, nullptr) == ERROR_SUCCESS && only_for(name, me);
     } catch (...) {
+        return false;
     }
 }
 
@@ -210,7 +235,10 @@ bool rename(const std::string& from, const std::string& to) noexcept {
 
 void remove(const std::string& path) noexcept { ::unlink(path.c_str()); }
 
-void make_private(const std::string& dir) noexcept { (void)::chmod(dir.c_str(), 0700); }
+bool make_private(const std::string& dir) noexcept {
+    (void)::chmod(dir.c_str(), 0700);
+    return true;
+}
 
 #endif
 

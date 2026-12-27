@@ -3,6 +3,7 @@
 #include "openssl_use.hpp"
 #include "tls_trust.hpp"
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
@@ -382,6 +383,14 @@ bool read_chunked_body(Transport& tr, std::vector<std::uint8_t>& buf, std::uint6
     }
 }
 
+// After SSL_connect() failed with `err`: the socket failed or was closed, and not the handshake.
+bool connection_ended(int err) {
+    if (err == SSL_ERROR_ZERO_RETURN) return true;
+    const unsigned long first = ERR_peek_error();
+    return (err == SSL_ERROR_SYSCALL && first == 0) ||
+           (ERR_GET_LIB(first) == ERR_LIB_SSL && ERR_GET_REASON(first) == SSL_R_UNEXPECTED_EOF_WHILE_READING);
+}
+
 }  // namespace
 
 FetchResult fetch_url_streaming(
@@ -494,7 +503,7 @@ FetchResult fetch_url_streaming(
                 return res;
             }
             X509_VERIFY_PARAM* param = SSL_get0_param(ssl.ssl);
-            X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+            X509_VERIFY_PARAM_set_hostflags(param, kHostFlags);
             if (url.host_is_ipv4 || url.host_is_ipv6) {
                 if (X509_VERIFY_PARAM_set1_ip_asc(param, url.host.c_str()) != 1) {
                     res.error_kind = FetchErrorKind::TlsError;
@@ -517,7 +526,9 @@ FetchResult fetch_url_streaming(
                     res.detail = "cancelled during TLS handshake";
                     return res;
                 }
+                ERR_clear_error();  // what is in this thread's list would count as this call's
                 const int rc = SSL_connect(ssl.ssl);
+                const int system_error = net::last_error();
                 if (rc == 1) break;
                 const int err = SSL_get_error(ssl.ssl, rc);
                 if (err == SSL_ERROR_WANT_READ) {
@@ -535,6 +546,13 @@ FetchResult fetch_url_streaming(
                         return res;
                     }
                     continue;
+                }
+                if (trust.refusal().empty() && SSL_get_verify_result(ssl.ssl) == X509_V_OK && connection_ended(err)) {
+                    // Nothing was refused: by this program at least.
+                    res.error_kind = FetchErrorKind::NetworkError;
+                    res.detail = "the connection ended during the TLS handshake";
+                    if (err == SSL_ERROR_SYSCALL && system_error != 0) res.detail += ": " + net::error_text(system_error);
+                    return res;
                 }
                 res.error_kind = FetchErrorKind::TlsError;
                 res.detail = "TLS handshake/certificate verification failed: ";
