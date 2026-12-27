@@ -70,6 +70,26 @@ bool set_rights(const std::filesystem::path& dir, const wchar_t* rights) {
     ::LocalFree(made);
     return done;
 }
+// While it lives, this process has no special privileges. An administrator's session over SSH or on a build machine has them
+// switched on, and "restore files" gets past every list.
+class NoPrivileges {
+public:
+    NoPrivileges() {
+        CHECK(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &token_));
+        DWORD len = sizeof before_;
+        CHECK(::AdjustTokenPrivileges(token_, TRUE, nullptr, len, reinterpret_cast<TOKEN_PRIVILEGES*>(before_), &len));
+    }
+    ~NoPrivileges() {
+        ::AdjustTokenPrivileges(token_, FALSE, reinterpret_cast<TOKEN_PRIVILEGES*>(before_), 0, nullptr, nullptr);
+        ::CloseHandle(token_);
+    }
+    NoPrivileges(const NoPrivileges&) = delete;
+    NoPrivileges& operator=(const NoPrivileges&) = delete;
+
+private:
+    HANDLE token_ = nullptr;
+    alignas(TOKEN_PRIVILEGES) unsigned char before_[4096] = {};
+};
 std::wstring rights_of(const std::filesystem::path& path) {
     PSECURITY_DESCRIPTOR read = nullptr;
     LPWSTR text = nullptr;
@@ -387,7 +407,10 @@ void test_loopback_spool_and_streaming(const std::filesystem::path& tmp_dir) {
         of_held.spool_dir = held.string();
         https_fetch::SpoolManager refused(of_held);
         std::string why;
-        CHECK(!refused.init(why));
+        {
+            const NoPrivileges plain;
+            CHECK(!refused.init(why));
+        }
         CHECK(why.find("cannot be made private") != std::string::npos);
         CHECK(std::filesystem::remove(held));
     }
