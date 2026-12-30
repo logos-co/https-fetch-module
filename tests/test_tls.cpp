@@ -395,6 +395,19 @@ void places_of_the_cas(const std::filesystem::path& dir) {
             "no CAs anywhere: it fails, and names the places", error);
         row(ERR_peek_error() == 0, "and leaves no error for the next one to find");
     }
+#ifndef _WIN32
+    {
+        const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+        std::vector<std::string> names;
+        for (const char* file : https_fetch::kSystemCaFiles) names.push_back((dir / "none").string() + file);
+        std::vector<const char*> files;
+        for (const std::string& name : names) files.push_back(name.c_str());
+        std::string error;
+        (void)https_fetch::load_first_ca_file(ctx.get(), files, error);
+        const std::size_t length = error.size() - files.size() * (dir / "none").string().size();
+        row(length <= 256, "the sentence with the real places fits into a failure's detail", std::to_string(length));
+    }
+#endif
 }
 
 #ifdef _WIN32
@@ -597,6 +610,40 @@ void write_ca_with_key(const std::filesystem::path& path, const Cert& ca) {
     BIO_free(bio);
 }
 
+#ifndef _WIN32
+
+// Whoever names the CAs wants those. OpenSSL goes on without a word when the named place is not there.
+void named_cas(const std::filesystem::path& dir, const Cert& root, const std::string& ca_file) {
+    std::cout << "== CAs that a variable names\n";
+    const TlsServer server(make({.names = "IP:127.0.0.1"}, &root));
+    const auto fetched_with = [&](const char* variable, const std::string& value) {
+        set_env(variable, value);
+        const Got got = fetch(server.url("127.0.0.1"), "");
+        set_env(variable, "");
+        return got;
+    };
+    const auto refused_naming = [&](const char* variable, const std::string& value) {
+        const Got got = fetched_with(variable, value);
+        row(got.refused() && got.result.detail.find(variable) != std::string::npos &&
+                got.result.detail.find("missing") != std::string::npos,
+            std::string(variable) + ": a place that is not there is refused, and named", got.result.detail);
+    };
+    const std::filesystem::path folder = dir / "folder";
+    std::filesystem::create_directories(folder);
+    char name[16];
+    std::snprintf(name, sizeof name, "%08lx.0", X509_subject_name_hash(root.x509.get()));
+    std::filesystem::copy_file(ca_file, folder / name);
+
+    row(fetched_with("SSL_CERT_FILE", ca_file).result.ok, "SSL_CERT_FILE: its CAs count");
+    row(fetched_with("SSL_CERT_DIR", folder.string()).result.ok, "SSL_CERT_DIR: its CAs count");
+    refused_naming("SSL_CERT_FILE", (dir / "missing.pem").string());
+    refused_naming("SSL_CERT_DIR", (dir / "missing").string());
+    refused_naming("SSL_CERT_DIR", folder.string() + ":" + (dir / "missing").string());
+    row(fetched_with("NIX_SSL_CERT_FILE", ca_file).refused(), "NIX_SSL_CERT_FILE, nixpkgs' own, has no effect");
+}
+
+#endif
+
 void planted_files(const std::filesystem::path& dir) {
     std::cout << "== files and variables that OpenSSL would read\n";
     const std::string config = (dir / "openssl.cnf").string();
@@ -617,8 +664,7 @@ void planted_files(const std::filesystem::path& dir) {
         set_env(name, "");
     }
 #else
-    // As it was: OpenSSL's own way to name the CAs. It shows as well that the row on Windows could fail.
-    set_env("NIX_SSL_CERT_FILE", "");
+    // It shows that the row on Windows could fail.
     set_env("SSL_CERT_FILE", known_ca);
     row(run_self("--known \"" + known_ca + "\"") == 0, "SSL_CERT_FILE names the CAs here");
     set_env("SSL_CERT_FILE", "");
@@ -676,6 +722,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() / ("https_fetch_tls_" + std::to_string(std::random_device{}()));
     std::filesystem::create_directories(dir);
+    for (const char* name : {"SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"}) set_env(name, "");  // Nix sets two
     {
         const Cert root = make_ca("the test's root");
         const Cert unknown = make_ca("unknown");
@@ -684,7 +731,9 @@ int main(int argc, char** argv) {
         with_a_file(rows, ca_file, root);
         with_the_system(root);
         places_of_the_cas(dir);
-#ifdef _WIN32
+#ifndef _WIN32
+        named_cas(dir, root, ca_file);
+#else
         with_windows(rows, root, {make_ca("a root of 1024 bits", nullptr, {.key = Key::Rsa1024})});
 #endif
         planted_files(dir);

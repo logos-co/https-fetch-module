@@ -19,7 +19,8 @@ struct SystemTrust;  // tls_windows.hpp
 inline constexpr unsigned kHostFlags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
 
 // Which certificates a server may show: those below a CA of the configured file, or else of the system. One object for one
-// connection, which has to live longer than its SSL_CTX.
+// connection, which has to live longer than its SSL_CTX. The CAs are read for each one: a system renews its list while the
+// module runs.
 class ServerTrust {
 public:
     ServerTrust();
@@ -42,8 +43,12 @@ private:
 bool load_first_ca_file(SSL_CTX* ctx, std::span<const char* const> files, std::string& error);
 
 #ifndef _WIN32
+// Loads what SSL_CERT_FILE and SSL_CERT_DIR name; an empty one names nothing. Whoever names a place wants that one: when
+// it has nothing to read this is false, and `error` names it. OpenSSL would go on in silence.
+bool load_named_cas(SSL_CTX* ctx, const std::string& file, const std::string& folders, std::string& error);
+
 // Where the systems keep their CAs, in one file. OpenSSL knows one place only, which the one who built it chose: nixpkgs'
-// is right on Debian, and on macOS it lies in an installation of Nix.
+// is right on Debian, and on macOS it lies in an installation of Nix. Only root can write any of these.
 inline constexpr const char* kSystemCaFiles[] = {
 #ifdef __APPLE__
     "/etc/ssl/cert.pem",
