@@ -622,11 +622,11 @@ void named_cas(const std::filesystem::path& dir, const Cert& root, const std::st
         set_env(variable, "");
         return got;
     };
-    const auto refused_naming = [&](const char* variable, const std::string& value) {
+    const auto refused_naming = [&](const char* variable, const std::string& value, const std::string& what) {
         const Got got = fetched_with(variable, value);
-        row(got.refused() && got.result.detail.find(variable) != std::string::npos &&
-                got.result.detail.find("missing") != std::string::npos,
-            std::string(variable) + ": a place that is not there is refused, and named", got.result.detail);
+        row(got.refused() && got.result.detail.find(variable) != std::string::npos && got.result.detail.ends_with(value) &&
+                got.result.detail.size() <= 256,
+            std::string(variable) + ": " + what + " is refused, and named", got.result.detail);
     };
     const std::filesystem::path folder = dir / "folder";
     std::filesystem::create_directories(folder);
@@ -636,9 +636,40 @@ void named_cas(const std::filesystem::path& dir, const Cert& root, const std::st
 
     row(fetched_with("SSL_CERT_FILE", ca_file).result.ok, "SSL_CERT_FILE: its CAs count");
     row(fetched_with("SSL_CERT_DIR", folder.string()).result.ok, "SSL_CERT_DIR: its CAs count");
-    refused_naming("SSL_CERT_FILE", (dir / "missing.pem").string());
-    refused_naming("SSL_CERT_DIR", (dir / "missing").string());
-    refused_naming("SSL_CERT_DIR", folder.string() + ":" + (dir / "missing").string());
+    // Short, so that a sentence ends with the whole place.
+    const std::filesystem::path before = std::filesystem::current_path();
+    std::filesystem::current_path(dir);
+    std::ofstream("no-ca.pem", std::ios::binary) << "nothing\n";
+    std::filesystem::create_directories("bundle");
+    std::filesystem::copy_file(ca_file, "bundle/ca-bundle.crt");
+    std::filesystem::copy_file(ca_file, "bundle/12345678.pem");
+    refused_naming("SSL_CERT_FILE", "missing.pem", "a file that is not there");
+    refused_naming("SSL_CERT_FILE", "no-ca.pem", "a file without a certificate");
+    refused_naming("SSL_CERT_DIR", "missing", "a folder that is not there");
+    refused_naming("SSL_CERT_DIR", "bundle", "a folder without a CA under its hash");
+    refused_naming("SSL_CERT_DIR", ":", "a list without a folder");
+    row(fetched_with("SSL_CERT_DIR", folder.string() + ":missing").refused(), "SSL_CERT_DIR: a missing one beside a good one is refused");
+    row(fetched_with("SSL_CERT_DIR", "bundle:" + folder.string()).result.ok, "SSL_CERT_DIR: one folder with a CA is enough");
+    {
+        const std::string other = pem_file(dir / "other.pem", make_ca("another"));
+        set_env("SSL_CERT_DIR", folder.string());
+        row(fetched_with("SSL_CERT_FILE", other).result.ok, "both variables: the folder's CAs count beside the file's");
+        row(fetched_with("SSL_CERT_FILE", "missing.pem").refused(), "both variables: a missing file is refused all the same");
+        set_env("SSL_CERT_DIR", "bundle");
+        row(fetched_with("SSL_CERT_FILE", ca_file).result.ok, "both variables: with a good file the folder may be without a CA");
+        set_env("SSL_CERT_DIR", "");
+    }
+    {
+        std::string name;
+        for (int i = 0; i < 150; ++i) name += "\u00e9";
+        const Got got = fetched_with("SSL_CERT_FILE", name + "/list.pem");
+        const std::string& said = got.result.detail;
+        const std::size_t cut = said.find("...");
+        row(got.refused() && said.size() <= 256 && said.ends_with("/list.pem") && cut != std::string::npos &&
+                said.compare(cut + 3, 2, "\u00e9") == 0,
+            "a long place is told by its end, from a whole letter on", said);
+    }
+    std::filesystem::current_path(before);
     row(fetched_with("NIX_SSL_CERT_FILE", ca_file).refused(), "NIX_SSL_CERT_FILE, nixpkgs' own, has no effect");
 }
 

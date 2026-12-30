@@ -43,8 +43,9 @@ private:
 bool load_first_ca_file(SSL_CTX* ctx, std::span<const char* const> files, std::string& error);
 
 #ifndef _WIN32
-// Loads what SSL_CERT_FILE and SSL_CERT_DIR name; an empty one names nothing. Whoever names a place wants that one: when
-// it has nothing to read this is false, and `error` names it. OpenSSL would go on in silence.
+// Loads what SSL_CERT_FILE and SSL_CERT_DIR name; an empty one names nothing. Whoever names a place wants that one: this
+// is false, and `error` names it, when it cannot be read, when the file has no CA, and when only folders are named and none
+// has a CA in the form that OpenSSL finds. OpenSSL would go on in silence.
 bool load_named_cas(SSL_CTX* ctx, const std::string& file, const std::string& folders, std::string& error);
 
 // Where the systems keep their CAs, in one file. OpenSSL knows one place only, which the one who built it chose: nixpkgs'
