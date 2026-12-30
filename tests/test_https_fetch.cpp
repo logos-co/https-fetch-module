@@ -611,7 +611,7 @@ struct StubRc {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     }
     static logos_result_t stub_conn(const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
-                                    const std::uint8_t[32], logos_runtime_control_binding_t*, std::uint64_t*) {
+                                    const std::uint8_t[32], logos_runtime_control_binding_t*) {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     }
     static void stub_rel(logos_runtime_control_binding_t*) {}
