@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace https_fetch {
@@ -36,6 +37,24 @@ public:
 private:
     std::unique_ptr<SystemTrust> system_;
 };
+
+// Loads the first of `files` that has a CA certificate. False when none has one; `error` names them then.
+bool load_first_ca_file(SSL_CTX* ctx, std::span<const char* const> files, std::string& error);
+
+#ifndef _WIN32
+// Where the systems keep their CAs, in one file. OpenSSL knows one place only, which the one who built it chose: nixpkgs'
+// is right on Debian, and on macOS it lies in an installation of Nix.
+inline constexpr const char* kSystemCaFiles[] = {
+#ifdef __APPLE__
+    "/etc/ssl/cert.pem",
+#else
+    "/etc/ssl/certs/ca-certificates.crt",  // Debian, Ubuntu, Arch, NixOS, Fedora
+    "/etc/pki/tls/certs/ca-bundle.crt",    // RHEL and those made from it
+    "/etc/ssl/ca-bundle.pem",              // openSUSE
+    "/etc/ssl/cert.pem",                   // Alpine
+#endif
+};
+#endif
 
 std::string last_openssl_error();
 

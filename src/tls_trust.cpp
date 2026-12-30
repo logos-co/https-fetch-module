@@ -6,6 +6,8 @@
 
 #include <openssl/err.h>
 
+#include <cstdlib>
+
 namespace https_fetch {
 
 std::string last_openssl_error() {
@@ -16,8 +18,31 @@ std::string last_openssl_error() {
     return std::string(buf);
 }
 
+bool load_first_ca_file(SSL_CTX* ctx, std::span<const char* const> files, std::string& error) {
+    error = "no CA certificates found on this system, neither in";
+    for (const char* file : files) {
+        if (SSL_CTX_load_verify_file(ctx, file) == 1) {
+            error.clear();
+            return true;
+        }
+        ERR_clear_error();  // else the next failure of the connection would be told with this one's words
+        error += std::string(file == files.front() ? " " : " nor in ") + file;
+    }
+    error += "; SSL_CERT_FILE can name another file";
+    return false;
+}
+
 #ifndef _WIN32
 struct SystemTrust {};
+
+namespace {
+
+bool named(const char* variable) {
+    const char* value = std::getenv(variable);
+    return value != nullptr && *value != '\0';
+}
+
+}  // namespace
 #endif
 
 ServerTrust::ServerTrust() = default;
@@ -42,9 +67,13 @@ bool ServerTrust::configure(SSL_CTX* ctx, const HttpClientConfig& cfg, const std
     SSL_CTX_set_cert_verify_callback(ctx, &verify_with_windows, system_.get());
     return true;
 #else
-    if (SSL_CTX_set_default_verify_paths(ctx) == 1) return true;
-    error = "failed to load default TLS CA paths: " + last_openssl_error();
-    return false;
+    // The variables are OpenSSL's to read. The second is nixpkgs' own.
+    if (named("SSL_CERT_FILE") || named("NIX_SSL_CERT_FILE") || named("SSL_CERT_DIR")) {
+        if (SSL_CTX_set_default_verify_paths(ctx) == 1) return true;
+        error = "failed to load default TLS CA paths: " + last_openssl_error();
+        return false;
+    }
+    return load_first_ca_file(ctx, kSystemCaFiles, error);
 #endif
 }
 

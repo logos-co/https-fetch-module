@@ -3,7 +3,7 @@
 //
 //   test_tls                      all rows
 //   test_tls --fetch <url>...     downloads each, as the module would; needs a network
-//   test_tls --places             where this OpenSSL would look for its files
+//   test_tls --places             where this OpenSSL would look for its files, and where the module finds the system's CAs
 // The other modes are for a second process of this test, and for run-tests.ps1.
 
 #include "https_fetch/http_client.hpp"
@@ -358,6 +358,45 @@ void with_the_system(const Cert& root) {
 #endif
 }
 
+// Each system keeps its CAs in another place, and OpenSSL's own is one that need not exist here.
+void places_of_the_cas(const std::filesystem::path& dir) {
+    std::cout << "== the places where a system may have its CAs\n";
+    const Cert here = make_ca("in the file that is there");
+    const Cert later = make_ca("in a later file");
+    const std::string missing = (dir / "missing.pem").string();
+    const std::string empty = (dir / "empty.pem").string();
+    std::ofstream(empty, std::ios::binary).close();
+    const std::string first = pem_file(dir / "first.pem", here);
+    const std::string second = pem_file(dir / "second.pem", later);
+
+    const auto taken = [](SSL_CTX* ctx, const Cert& ca) {
+        const Cert leaf = make({.names = "IP:127.0.0.1"}, &ca);
+        X509_STORE_CTX* check = X509_STORE_CTX_new();
+        X509_STORE_CTX_init(check, SSL_CTX_get_cert_store(ctx), leaf.x509.get(), nullptr);
+        const bool ok = X509_verify_cert(check) == 1;
+        X509_STORE_CTX_free(check);
+        return ok;
+    };
+    {
+        const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+        const char* const files[] = {missing.c_str(), empty.c_str(), first.c_str(), second.c_str()};
+        std::string error;
+        row(https_fetch::load_first_ca_file(ctx.get(), files, error) && error.empty(),
+            "a place without CAs is passed over", error);
+        row(taken(ctx.get(), here), "the CAs of the first place that has some count");
+        row(!taken(ctx.get(), later), "and those of no later one");
+    }
+    {
+        const std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+        const char* const files[] = {missing.c_str(), empty.c_str()};
+        std::string error;
+        row(!https_fetch::load_first_ca_file(ctx.get(), files, error) && error.find(missing) != std::string::npos &&
+                error.find(empty) != std::string::npos,
+            "no CAs anywhere: it fails, and names the places", error);
+        row(ERR_peek_error() == 0, "and leaves no error for the next one to find");
+    }
+}
+
 #ifdef _WIN32
 
 // Straight at the function that asks both, with a chain engine that trusts the test's root alone. Who looks at the name
@@ -620,6 +659,16 @@ int main(int argc, char** argv) {
     if (mode == "--places") {
         std::cout << OpenSSL_version(OPENSSL_VERSION_STRING) << "\n" << X509_get_default_cert_area() << "\n"
                   << X509_get_default_cert_file() << "\n" << X509_get_default_cert_dir() << "\n";
+#ifndef _WIN32
+        const https_fetch::OpenSslUse openssl;
+        for (const char* file : https_fetch::kSystemCaFiles) {
+            SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+            std::string error;
+            const char* const one[] = {file};
+            std::cout << file << ": " << (https_fetch::load_first_ca_file(ctx, one, error) ? "has CAs" : "none") << "\n";
+            SSL_CTX_free(ctx);
+        }
+#endif
         return 0;
     }
 
@@ -634,6 +683,7 @@ int main(int argc, char** argv) {
         const std::vector<Row> rows = rows_below(root, unknown);
         with_a_file(rows, ca_file, root);
         with_the_system(root);
+        places_of_the_cas(dir);
 #ifdef _WIN32
         with_windows(rows, root, {make_ca("a root of 1024 bits", nullptr, {.key = Key::Rsa1024})});
 #endif
