@@ -2,9 +2,9 @@
   description = "https_fetch_module: Sandboxed HTTPS/TLS lcn.storage_fetch provider on logos-sdk-cpp";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/8753cb7596f724f2d32d4e4f2a028af7d46e21ec";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/c38d1503e55884950caa6f3179025ba713ceba78";
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/2d1eb1b5a0df1290ebb4b924bd6d7fa43adf5928";
+      url = "github:logos-co/logos-sdk-cpp/422a209334037a56de621353bf86f603606f3fc7";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     nixpkgs.follows = "logos-sdk-common/nixpkgs";
